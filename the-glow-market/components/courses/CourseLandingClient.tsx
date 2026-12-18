@@ -2,14 +2,13 @@
 
 import Image from 'next/image'
 import { useState } from 'react'
-import { DM_Sans } from 'next/font/google'
 import localFont from 'next/font/local'
 import { useCartStore } from '@/store/cartStore'
 import SocialProofPopup from '@/components/courses/SocialProofPopup'
 import GuiaForm from '@/components/courses/GuiaForm'
 import type { Curso } from '@/types'
 
-const bodyFont = DM_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--font-body', display: 'swap', preload: false })
+const bodyFont = localFont({ src: [{ path: '../../public/fonts/dm-sans/normal.ttf', weight: '400 700', style: 'normal' }], variable: '--font-body', display: 'swap', preload: false })
 const titleFont = localFont({
   src: [
     { path: '../../public/fonts/playfair-display/normal.ttf', weight: '400 500', style: 'normal' },
