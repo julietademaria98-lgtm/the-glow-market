@@ -200,7 +200,7 @@ export default function OrdenesClient({ ordenes }: { ordenes: Orden[] }) {
                         if (envio === 0 && o.datos_envio?.direccion) return (
                           <div className="flex justify-between">
                             <span className="font-montserrat text-[10px] text-gray-500">Envío</span>
-                            <span className="font-montserrat text-[10px] text-green-600">Gratis</span>
+                            <span className="font-montserrat text-[10px] text-amber-700">No cobrado</span>
                           </div>
                         )
                         return null

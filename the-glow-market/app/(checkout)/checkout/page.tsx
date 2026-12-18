@@ -2,7 +2,7 @@
 
 import '@/components/checkout/checkout-glow.css'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -67,10 +67,50 @@ export default function CheckoutPage() {
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors },
   } = useForm<CheckoutForm>({
     resolver: zodResolver(soloDigital ? checkoutSchema : checkoutSchemaFisico),
   })
+
+  const provincia = watch('provincia') || ''
+  const codigoPostal = watch('codigo_postal') || ''
+  const [envio, setEnvio] = useState<{ key: string; precio: number; disponible: boolean } | null>(null)
+  const [envioError, setEnvioError] = useState<string | null>(null)
+  const [cotizacionVersion, setCotizacionVersion] = useState(0)
+  const destinoKey = JSON.stringify([provincia, codigoPostal])
+  const envioVigente = envio?.key === destinoKey ? envio : null
+  const envioListo = soloDigital || Boolean(envioVigente?.disponible && envioVigente.precio > 0)
+  const subtotalConDescuento = items.reduce((sum, item) => sum + (
+    cuponCodigo && soloProductos ? Math.round(item.precio * (1 - cuponDescuento / 100)) : item.precio
+  ) * item.quantity, 0)
+
+  useEffect(() => {
+    setEnvioError(null)
+    if (soloDigital || !provincia || !codigoPostal.trim()) return
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/envio/cotizar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provincia, codigoPostal }),
+          signal: controller.signal,
+        })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'No pudimos cotizar el envío.')
+        if (controller.signal.aborted) return
+        const disponible = data.disponible && Number.isFinite(data.precio) && data.precio > 0
+        setEnvio({ key: destinoKey, precio: disponible ? data.precio : 0, disponible })
+        if (!disponible) setEnvioError('No hay una tarifa disponible. Revisá la provincia y el código postal.')
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setEnvio({ key: destinoKey, precio: 0, disponible: false })
+        setEnvioError(err instanceof Error ? err.message : 'No pudimos cotizar el envío.')
+      }
+    }, 350)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [provincia, codigoPostal, destinoKey, soloDigital, cotizacionVersion])
 
   if (items.length === 0) {
     return (
@@ -114,6 +154,10 @@ export default function CheckoutPage() {
   }
 
   const onSubmit = async (datosEnvio: CheckoutForm) => {
+    if (!envioListo) {
+      setError('Esperá a tener una tarifa de envío antes de pagar.')
+      return
+    }
     setLoading(true)
     setError(null)
 
@@ -121,11 +165,14 @@ export default function CheckoutPage() {
       const res = await fetch('/api/mercadopago/create-preference', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items, datosEnvio, cuponCodigo }),
+        body: JSON.stringify({ items, datosEnvio, cuponCodigo, costoEnvio: soloDigital ? 0 : envioVigente?.precio }),
       })
 
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Error al procesar el pago')
+      if (!res.ok) {
+        if (res.status === 409) { setEnvio(null); setCotizacionVersion(v => v + 1) }
+        throw new Error(data.error || 'Error al procesar el pago')
+      }
 
       window.location.href = data.init_point
     } catch (err: unknown) {
@@ -339,20 +386,35 @@ export default function CheckoutPage() {
                   </div>
                   <div className="flex justify-between items-baseline">
                     <span className="font-montserrat text-xs text-glow-royal">Descuento {cuponDescuento}%</span>
-                    <span className="font-montserrat text-sm text-glow-royal">−{formatPrice(total() * cuponDescuento / 100)}</span>
+                    <span className="font-montserrat text-sm text-glow-royal">−{formatPrice(total() - subtotalConDescuento)}</span>
                   </div>
                   <div className="h-px bg-glow-navy/10 my-1" />
                 </>
               )}
+              {!soloDigital && (
+                <div className="flex justify-between items-baseline gap-4 mb-2" aria-live="polite">
+                  <span className="font-montserrat text-xs text-glow-navy/60">Envío</span>
+                  <span className="font-montserrat text-xs text-glow-navy text-right">
+                    {envioVigente?.disponible ? formatPrice(envioVigente.precio) : envioError || (
+                      provincia && codigoPostal.trim() ? 'Cotizando…' : 'Completá provincia y código postal'
+                    )}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between items-baseline">
-                <span className="font-montserrat text-xs tracking-[0.15em] uppercase text-glow-navy/60">Total</span>
+                <span className="font-montserrat text-xs tracking-[0.15em] uppercase text-glow-navy/60">{envioListo ? 'Total' : 'Subtotal'}</span>
                 <span className="font-cormorant text-3xl text-glow-navy">
-                  {cuponCodigo && cuponDescuento > 0
-                    ? formatPrice(total() * (1 - cuponDescuento / 100))
-                    : formatPrice(total())}
+                  {formatPrice(subtotalConDescuento + (soloDigital ? 0 : envioVigente?.precio || 0))}
                 </span>
               </div>
             </div>
+
+            {!soloDigital && envioError && (
+              <button type="button" onClick={() => { setEnvio(null); setCotizacionVersion(v => v + 1) }}
+                className="font-montserrat text-xs underline text-glow-navy">
+                Volver a calcular el envío
+              </button>
+            )}
 
             <Button
               type="submit"
@@ -360,6 +422,7 @@ export default function CheckoutPage() {
               className="w-full"
               size="md"
               loading={loading}
+              disabled={!envioListo}
             >
               Pagar con MercadoPago
             </Button>

@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic'
 
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { cotizarEnvio } from '@/lib/envios/server'
 import { createPreference } from '@/lib/mercadopago'
 import { createAdminClient } from '@/lib/supabase/admin'
 import type { CartItem } from '@/types'
@@ -15,6 +16,7 @@ const schema = z.object({
     ciudad: z.string().max(100).optional(), direccion: z.string().max(300).optional(),
     codigo_postal: z.string().max(20).optional(), notas: z.string().max(1000).optional(),
   }),
+  costoEnvio: z.number().finite().nonnegative().optional(),
   cuponCodigo: z.string().trim().toUpperCase().max(40).optional().nullable(),
 })
 
@@ -22,7 +24,7 @@ export async function POST(request: Request) {
   try {
     const parsed = schema.safeParse(await request.json())
     if (!parsed.success) return NextResponse.json({ error: 'Revisá los datos de contacto y el carrito.' }, { status: 400 })
-    const { items: requested, datosEnvio, cuponCodigo } = parsed.data
+    const { items: requested, datosEnvio, cuponCodigo, costoEnvio: costoEsperado } = parsed.data
     if (new Set(requested.map(i => i.id)).size !== requested.length) return NextResponse.json({ error: 'Hay productos repetidos en el carrito.' }, { status: 400 })
     const db = createAdminClient()
     const ids = requested.map(i => i.id)
@@ -76,14 +78,27 @@ export async function POST(request: Request) {
       }
     }
 
+    // La tarifa se vuelve a consultar en el servidor y nunca se toma del navegador.
+    let costoEnvio = 0
+    if (items.some(i => i.tipo === 'producto')) {
+      const envio = await cotizarEnvio(datosEnvio.provincia || '', datosEnvio.codigo_postal || '')
+      if (!envio.disponible || envio.precio <= 0) {
+        return NextResponse.json({ error: 'No hay una tarifa de envío disponible para esa dirección. Revisá la provincia y el código postal.' }, { status: 400 })
+      }
+      if (costoEsperado !== envio.precio) {
+        return NextResponse.json({ error: 'Actualizá la cotización de envío antes de pagar.' }, { status: 409 })
+      }
+      costoEnvio = envio.precio
+    }
+
     // El usuario se asocia tras el pago al EMAIL DE COMPRA, incluso si hay otra sesión abierta.
     const { data: order, error } = await db.from('ordenes').insert({
-      user_id: null, estado: 'pendiente', total: items.reduce((sum, i) => sum + i.precio * i.quantity, 0),
-      items: items.map(i => ({ id: i.id, slug: i.slug, nombre: i.nombre, precio: i.precio, cantidad: i.quantity, imagen_url: i.imagen_url })),
+      user_id: null, estado: 'pendiente', total: items.reduce((sum, i) => sum + i.precio * i.quantity, 0) + costoEnvio,
+      items: items.map(i => ({ id: i.id, slug: i.slug, nombre: i.nombre, precio: i.precio, cantidad: i.quantity, tipo: i.tipo, imagen_url: i.imagen_url })),
       datos_envio: datosEnvio,
     }).select('id').single()
     if (error || !order) throw new Error('No se pudo guardar la orden')
-    const preference = await createPreference(items, order.id)
+    const preference = await createPreference(items, order.id, costoEnvio)
     const { error: saveError } = await db.from('ordenes').update({ mp_preference_id: preference.id }).eq('id', order.id)
     if (saveError) throw saveError
     if (cuponValidado) {
