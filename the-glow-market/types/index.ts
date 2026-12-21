@@ -82,6 +82,8 @@ export interface DatosEnvio {
   direccion: string
   codigo_postal: string
   notas?: string
+  tipo_entrega?: 'envio' | 'retiro'
+  lugar_retiro?: 'nordelta' | 'nunez'
 }
 
 export interface OrdenItem {
