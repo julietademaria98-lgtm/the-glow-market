@@ -307,7 +307,7 @@ export default function CheckoutPage() {
                       <p className="font-montserrat text-[10px] text-red-400">{errors.lugar_retiro.message}</p>
                     )}
                     <p className="font-montserrat text-xs text-glow-navy/60 mt-1">
-                      Te vamos a coordinar el día y horario por mail una vez confirmado el pago.
+                      Te vamos a escribir para coordinar el día y horario por WhatsApp una vez confirmado el pago. Asegurate de haber escrito bien tu número de teléfono para poder contactarte.
                     </p>
                   </div>
                 ) : (
