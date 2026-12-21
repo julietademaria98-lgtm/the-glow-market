@@ -14,6 +14,8 @@ interface DatosEnvio {
   provincia?: string
   codigo_postal?: string
   notas?: string
+  tipo_entrega?: 'envio' | 'retiro'
+  lugar_retiro?: 'nordelta' | 'nunez'
 }
 
 interface Orden {
@@ -147,7 +149,9 @@ export default function OrdenesClient({ ordenes }: { ordenes: Orden[] }) {
               {expandida === o.id && (
                 <div className="border-t border-gray-100 px-5 py-5 grid grid-cols-1 md:grid-cols-2 gap-6 bg-gray-50">
                   <div>
-                    <p className="font-montserrat text-[9px] tracking-widest uppercase text-gray-400 mb-3">Datos de envío</p>
+                    <p className="font-montserrat text-[9px] tracking-widest uppercase text-gray-400 mb-3">
+                      {d?.tipo_entrega === 'retiro' ? 'Retiro en persona' : 'Datos de envío'}
+                    </p>
                     {d ? (
                       <div className="space-y-1.5">
                         {[
@@ -155,12 +159,14 @@ export default function OrdenesClient({ ordenes }: { ordenes: Orden[] }) {
                           ['DNI', d.dni ?? '—'],
                           ['Email', d.email],
                           ['Teléfono', d.telefono],
-                          ...(d.direccion ? [
-                            ['Dirección', d.direccion],
-                            ['Ciudad', d.ciudad ?? ''],
-                            ['Provincia', d.provincia ?? ''],
-                            ['Código Postal', d.codigo_postal ?? ''],
-                          ] : []),
+                          ...(d.tipo_entrega === 'retiro'
+                            ? [['Local de retiro', d.lugar_retiro === 'nunez' ? 'Núñez' : 'Nordelta']]
+                            : d.direccion ? [
+                                ['Dirección', d.direccion],
+                                ['Ciudad', d.ciudad ?? ''],
+                                ['Provincia', d.provincia ?? ''],
+                                ['Código Postal', d.codigo_postal ?? ''],
+                              ] : []),
                           ...(d.notas ? [['Notas', d.notas]] : []),
                         ].map(([label, value]) => (
                           <div key={label} className="flex justify-between gap-4">
@@ -191,6 +197,12 @@ export default function OrdenesClient({ ordenes }: { ordenes: Orden[] }) {
                       {(() => {
                         const subtotal = (o.items || []).reduce((acc: number, i: any) => acc + i.precio * i.cantidad, 0)
                         const envio = o.total - subtotal
+                        if (o.datos_envio?.tipo_entrega === 'retiro') return (
+                          <div className="flex justify-between">
+                            <span className="font-montserrat text-[10px] text-gray-500">Retiro en persona</span>
+                            <span className="font-montserrat text-[10px] text-green-600">Gratis</span>
+                          </div>
+                        )
                         if (envio > 0) return (
                           <div className="flex justify-between">
                             <span className="font-montserrat text-[10px] text-gray-500">Envío</span>
