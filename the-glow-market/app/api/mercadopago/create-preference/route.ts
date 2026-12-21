@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createPreference } from '@/lib/mercadopago'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { cotizarEnvio } from '@/lib/envios'
 import type { CartItem } from '@/types'
 
 const schema = z.object({
@@ -14,6 +15,8 @@ const schema = z.object({
     telefono: z.string().min(8).max(40), provincia: z.string().max(100).optional(),
     ciudad: z.string().max(100).optional(), direccion: z.string().max(300).optional(),
     codigo_postal: z.string().max(20).optional(), notas: z.string().max(1000).optional(),
+    tipo_entrega: z.enum(['envio', 'retiro']).optional(),
+    lugar_retiro: z.enum(['nordelta', 'nunez']).optional(),
   }),
   cuponCodigo: z.string().trim().toUpperCase().max(40).optional().nullable(),
 })
@@ -52,8 +55,13 @@ export async function POST(request: Request) {
         imagen_url: product ? product.imagenes?.find((i: { es_principal: boolean }) => i.es_principal)?.url || product.imagenes?.[0]?.url || '' : course.imagen_url || '',
       })
     }
-    if (items.some(i => i.tipo === 'producto') && (!datosEnvio.direccion || !datosEnvio.ciudad || !datosEnvio.provincia || !datosEnvio.codigo_postal)) {
+    const soloDigital = items.every(i => i.tipo === 'curso')
+    const esRetiro = !soloDigital && datosEnvio.tipo_entrega === 'retiro'
+    if (!soloDigital && !esRetiro && (!datosEnvio.direccion || !datosEnvio.ciudad || !datosEnvio.provincia || !datosEnvio.codigo_postal)) {
       return NextResponse.json({ error: 'Completá la dirección de envío.' }, { status: 400 })
+    }
+    if (esRetiro && (datosEnvio.lugar_retiro !== 'nordelta' && datosEnvio.lugar_retiro !== 'nunez')) {
+      return NextResponse.json({ error: 'Elegí un local para retirar.' }, { status: 400 })
     }
 
     // Validar y aplicar cupón (solo para pedidos de productos, sin cursos)
@@ -76,14 +84,30 @@ export async function POST(request: Request) {
       }
     }
 
+    // El envío se recalcula acá y no se toma del cliente: es lo único que evita que alguien
+    // mande un costo propio desde el navegador. El retiro en persona no tiene costo.
+    const subtotal = items.reduce((sum, i) => sum + i.precio * i.quantity, 0)
+    let costoEnvio = 0
+    let envioZona: string | null = null
+    if (esRetiro) {
+      envioZona = `retiro-${datosEnvio.lugar_retiro}`
+    } else if (!soloDigital) {
+      const envio = await cotizarEnvio(datosEnvio.provincia || '', datosEnvio.codigo_postal || '', subtotal)
+      if (!envio.disponible) {
+        return NextResponse.json({ error: 'No hacemos envíos a esa dirección todavía.' }, { status: 400 })
+      }
+      costoEnvio = envio.precio
+      envioZona = envio.zonaId
+    }
+
     // El usuario se asocia tras el pago al EMAIL DE COMPRA, incluso si hay otra sesión abierta.
     const { data: order, error } = await db.from('ordenes').insert({
-      user_id: null, estado: 'pendiente', total: items.reduce((sum, i) => sum + i.precio * i.quantity, 0),
+      user_id: null, estado: 'pendiente', total: subtotal + costoEnvio,
       items: items.map(i => ({ id: i.id, slug: i.slug, nombre: i.nombre, precio: i.precio, cantidad: i.quantity, imagen_url: i.imagen_url })),
-      datos_envio: datosEnvio,
+      datos_envio: datosEnvio, costo_envio: costoEnvio, envio_zona: envioZona,
     }).select('id').single()
     if (error || !order) throw new Error('No se pudo guardar la orden')
-    const preference = await createPreference(items, order.id)
+    const preference = await createPreference(items, order.id, costoEnvio)
     const { error: saveError } = await db.from('ordenes').update({ mp_preference_id: preference.id }).eq('id', order.id)
     if (saveError) throw saveError
     if (cuponValidado) {
