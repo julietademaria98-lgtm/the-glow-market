@@ -2,7 +2,7 @@
 
 import '@/components/checkout/checkout-glow.css'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -32,12 +32,38 @@ const checkoutSchema = z.object({
 
 const checkoutSchemaFisico = z.object({
   ...baseSchema,
-  provincia: z.string().min(2, 'Requerido'),
-  ciudad: z.string().min(2, 'Requerido'),
-  direccion: z.string().min(5, 'Dirección inválida'),
-  codigo_postal: z.string().min(4, 'Código postal inválido'),
+  tipo_entrega: z.enum(['envio', 'retiro']),
+  provincia: z.string().optional(),
+  ciudad: z.string().optional(),
+  direccion: z.string().optional(),
+  codigo_postal: z.string().optional(),
+  lugar_retiro: z.enum(['nordelta', 'nunez']).optional(),
   notas: z.string().optional(),
+}).superRefine((data, ctx) => {
+  if (data.tipo_entrega === 'retiro') {
+    if (!data.lugar_retiro) {
+      ctx.addIssue({ code: 'custom', path: ['lugar_retiro'], message: 'Elegí un local para retirar' })
+    }
+    return
+  }
+  if (!data.provincia || data.provincia.length < 2) {
+    ctx.addIssue({ code: 'custom', path: ['provincia'], message: 'Requerido' })
+  }
+  if (!data.ciudad || data.ciudad.length < 2) {
+    ctx.addIssue({ code: 'custom', path: ['ciudad'], message: 'Requerido' })
+  }
+  if (!data.direccion || data.direccion.length < 5) {
+    ctx.addIssue({ code: 'custom', path: ['direccion'], message: 'Dirección inválida' })
+  }
+  if (!data.codigo_postal || data.codigo_postal.length < 4) {
+    ctx.addIssue({ code: 'custom', path: ['codigo_postal'], message: 'Código postal inválido' })
+  }
 })
+
+const LUGARES_RETIRO: { value: 'nordelta' | 'nunez'; label: string }[] = [
+  { value: 'nordelta', label: 'Nordelta' },
+  { value: 'nunez', label: 'Núñez' },
+]
 
 type CheckoutForm = z.infer<typeof checkoutSchemaFisico>
 
@@ -61,16 +87,64 @@ export default function CheckoutPage() {
   const [cuponDescuento, setCuponDescuento] = useState(0)
   const [cuponError, setCuponError] = useState<string | null>(null)
   const [cuponLoading, setCuponLoading] = useState(false)
+  const [costoEnvio, setCostoEnvio] = useState<number | null>(null)
+  const [cotizandoEnvio, setCotizandoEnvio] = useState(false)
+  const [envioError, setEnvioError] = useState<string | null>(null)
   const soloDigital = items.length > 0 && items.every((i) => i.tipo === 'curso')
   const soloProductos = items.length > 0 && items.every((i) => i.tipo !== 'curso')
 
   const {
     register,
     handleSubmit,
+    watch,
     formState: { errors },
   } = useForm<CheckoutForm>({
     resolver: zodResolver(soloDigital ? checkoutSchema : checkoutSchemaFisico),
+    defaultValues: { tipo_entrega: 'envio' },
   })
+
+  const provinciaWatch = watch('provincia')
+  const codigoPostalWatch = watch('codigo_postal')
+  const tipoEntregaWatch = watch('tipo_entrega')
+  const subtotalCarrito = total()
+
+  useEffect(() => {
+    if (soloDigital || tipoEntregaWatch === 'retiro') {
+      setCostoEnvio(tipoEntregaWatch === 'retiro' ? 0 : null)
+      setEnvioError(null)
+      setCotizandoEnvio(false)
+      return
+    }
+    if (!provinciaWatch || !codigoPostalWatch || codigoPostalWatch.trim().length < 4) {
+      setCostoEnvio(null)
+      setEnvioError(null)
+      return
+    }
+    setCotizandoEnvio(true)
+    setEnvioError(null)
+    const timeout = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/envio/cotizar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provincia: provinciaWatch, codigo_postal: codigoPostalWatch, subtotal: subtotalCarrito }),
+        })
+        const data = await res.json()
+        if (!res.ok) {
+          setCostoEnvio(null)
+          setEnvioError(data.error || 'No hay envío disponible para esa dirección.')
+        } else {
+          setCostoEnvio(data.precio)
+        }
+      } catch {
+        setCostoEnvio(null)
+        setEnvioError('No pudimos calcular el envío.')
+      } finally {
+        setCotizandoEnvio(false)
+      }
+    }, 600)
+    return () => clearTimeout(timeout)
+  }, [provinciaWatch, codigoPostalWatch, soloDigital, tipoEntregaWatch, subtotalCarrito])
 
   if (items.length === 0) {
     return (
@@ -196,8 +270,47 @@ export default function CheckoutPage() {
             {!soloDigital && (
               <div>
                 <h2 className="font-cormorant text-2xl text-glow-navy font-light mb-5">
-                  Dirección de Envío
+                  Entrega
                 </h2>
+
+                <div className="flex gap-3 mb-5">
+                  {[
+                    { value: 'envio' as const, label: 'Envío a domicilio' },
+                    { value: 'retiro' as const, label: 'Retiro en persona' },
+                  ].map(({ value, label }) => (
+                    <label
+                      key={value}
+                      className={`flex-1 flex items-center justify-center gap-2 px-4 py-3 border cursor-pointer font-montserrat text-xs tracking-wide transition-colors ${
+                        tipoEntregaWatch === value
+                          ? 'border-glow-navy bg-glow-navy text-white'
+                          : 'border-glow-navy/20 text-glow-navy hover:border-glow-navy/50'
+                      }`}
+                    >
+                      <input type="radio" value={value} {...register('tipo_entrega')} className="sr-only" />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+
+                {tipoEntregaWatch === 'retiro' ? (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="font-montserrat text-[10px] tracking-[0.2em] uppercase text-glow-navy/60">
+                      Elegí dónde retirar
+                    </label>
+                    <select {...register('lugar_retiro')} className={INPUT_CLASS + ' cursor-pointer'}>
+                      <option value="">Seleccionar...</option>
+                      {LUGARES_RETIRO.map(({ value, label }) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                    {errors.lugar_retiro && (
+                      <p className="font-montserrat text-[10px] text-red-400">{errors.lugar_retiro.message}</p>
+                    )}
+                    <p className="font-montserrat text-xs text-glow-navy/60 mt-1">
+                      Te vamos a coordinar el día y horario por mail una vez confirmado el pago.
+                    </p>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="col-span-2 flex flex-col gap-1.5">
                     <label className="font-montserrat text-[10px] tracking-[0.2em] uppercase text-glow-navy/60">
@@ -252,6 +365,7 @@ export default function CheckoutPage() {
                     />
                   </div>
                 </div>
+                )}
               </div>
             )}
 
@@ -344,12 +458,32 @@ export default function CheckoutPage() {
                   <div className="h-px bg-glow-navy/10 my-1" />
                 </>
               )}
+              {!soloDigital && (
+                <div className="flex justify-between items-baseline">
+                  <span className="font-montserrat text-xs text-glow-navy/60">
+                    {tipoEntregaWatch === 'retiro' ? 'Retiro en persona' : 'Envío'}
+                  </span>
+                  <span className="font-montserrat text-sm text-glow-navy">
+                    {tipoEntregaWatch === 'retiro'
+                      ? 'Gratis'
+                      : cotizandoEnvio
+                        ? 'Calculando...'
+                        : costoEnvio !== null
+                          ? formatPrice(costoEnvio)
+                          : '—'}
+                  </span>
+                </div>
+              )}
+              {envioError && tipoEntregaWatch !== 'retiro' && (
+                <p className="font-montserrat text-[10px] text-red-400">{envioError}</p>
+              )}
               <div className="flex justify-between items-baseline">
                 <span className="font-montserrat text-xs tracking-[0.15em] uppercase text-glow-navy/60">Total</span>
                 <span className="font-cormorant text-3xl text-glow-navy">
-                  {cuponCodigo && cuponDescuento > 0
-                    ? formatPrice(total() * (1 - cuponDescuento / 100))
-                    : formatPrice(total())}
+                  {formatPrice(
+                    (cuponCodigo && cuponDescuento > 0 ? total() * (1 - cuponDescuento / 100) : total()) +
+                      (soloDigital ? 0 : costoEnvio || 0)
+                  )}
                 </span>
               </div>
             </div>
@@ -360,6 +494,7 @@ export default function CheckoutPage() {
               className="w-full"
               size="md"
               loading={loading}
+              disabled={!soloDigital && tipoEntregaWatch !== 'retiro' && (costoEnvio === null || cotizandoEnvio || !!envioError)}
             >
               Pagar con MercadoPago
             </Button>
